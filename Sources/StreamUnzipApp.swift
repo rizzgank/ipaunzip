@@ -11,6 +11,11 @@ struct StreamUnzipApp: App {
     }
 }
 
+struct BrowserTarget: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 struct DownloadRequestInfo: Identifiable {
     let id = UUID()
     let url: URL
@@ -21,8 +26,7 @@ struct DownloadRequestInfo: Identifiable {
 
 struct ContentView: View {
     @State private var urlInput: String = ""
-    @State private var showBrowserSheet: Bool = false
-    @State private var browserURL: URL?
+    @State private var browserTarget: BrowserTarget?
 
     @State private var isProcessing: Bool = false
     @State private var statusMessage: String = "Tempel link Gofile / ZIP lalu buka browser mini untuk klik Download"
@@ -37,7 +41,6 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 14) {
-                // Storage Info Banner
                 HStack {
                     Image(systemName: "internaldrive")
                         .foregroundStyle(.blue)
@@ -55,7 +58,6 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .padding(.horizontal)
 
-                // URL Input Section
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Link Halaman Download (Gofile, MediaFire, dll) atau Direct ZIP")
                         .font(.caption)
@@ -78,7 +80,6 @@ struct ContentView: View {
                 }
                 .padding(.horizontal)
 
-                // Action Buttons
                 HStack(spacing: 10) {
                     Button {
                         openInMiniBrowser()
@@ -104,7 +105,6 @@ struct ContentView: View {
                 }
                 .padding(.horizontal)
 
-                // Live Extraction Progress Card
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
                         if isProcessing {
@@ -141,7 +141,6 @@ struct ContentView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .padding(.horizontal)
 
-                // Saved Folders List
                 List {
                     Section {
                         if savedItems.isEmpty {
@@ -184,12 +183,10 @@ struct ContentView: View {
             .onAppear {
                 refreshAll()
             }
-            .sheet(isPresented: $showBrowserSheet) {
-                if let targetURL = browserURL {
-                    DownloadInterceptorSheet(initialURL: targetURL) { intercepted in
-                        showBrowserSheet = false
-                        startStreamingExtraction(requestInfo: intercepted)
-                    }
+            .sheet(item: $browserTarget) { target in
+                DownloadInterceptorSheet(initialURL: target.url) { intercepted in
+                    browserTarget = nil
+                    startStreamingExtraction(requestInfo: intercepted)
                 }
             }
         }
@@ -208,8 +205,7 @@ struct ContentView: View {
             statusMessage = "Format link tidak valid."
             return
         }
-        browserURL = url
-        showBrowserSheet = true
+        browserTarget = BrowserTarget(url: url)
     }
 
     private func startStreamingExtraction(requestInfo: DownloadRequestInfo) {
@@ -377,6 +373,18 @@ struct DownloadInterceptorSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.secondarySystemBackground))
 
+                if !currentURLString.isEmpty {
+                    Text(currentURLString)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.tertiarySystemBackground))
+                }
+
                 if isLoading {
                     ProgressView()
                         .progressViewStyle(.linear)
@@ -423,7 +431,7 @@ struct DownloadInterceptorSheet: View {
         guard let wv = webViewRef, let url = wv.url else { return }
         wv.configuration.websiteDataStore.httpCookieStore.getAllCookies { cookies in
             let cookieHeader = cookies.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
-            let ua = wv.value(forKey: "userAgent") as? String ?? defaultMobileSafariUA
+            let ua = wv.value(forKey: "userAgent") as? String ?? fallbackSafariUA
             onInterceptDownload(
                 DownloadRequestInfo(
                     url: url,
@@ -436,7 +444,7 @@ struct DownloadInterceptorSheet: View {
     }
 }
 
-private let defaultMobileSafariUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+private let fallbackSafariUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
 struct WebViewContainer: UIViewRepresentable {
     let initialURL: URL
@@ -454,15 +462,16 @@ struct WebViewContainer: UIViewRepresentable {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.defaultWebpagePreferences.allowsContentJavaScript = true
+        config.applicationNameForUserAgent = "Version/18.0 Mobile/15E148 Safari/604.1"
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        webView.customUserAgent = defaultMobileSafariUA
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
 
         DispatchQueue.main.async {
             onWebViewCreated(webView)
+            onURLChange(initialURL.absoluteString)
         }
 
         webView.load(URLRequest(url: initialURL))
@@ -500,7 +509,6 @@ struct WebViewContainer: UIViewRepresentable {
             parent.onLoadingChange(false)
         }
 
-        // Handle target="_blank" or popup links in the same WebView
         func webView(
             _ webView: WKWebView,
             createWebViewWith configuration: WKWebViewConfiguration,
@@ -513,7 +521,6 @@ struct WebViewContainer: UIViewRepresentable {
             return nil
         }
 
-        // Intercept explicit <a download> actions
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,
@@ -521,7 +528,8 @@ struct WebViewContainer: UIViewRepresentable {
         ) {
             if let url = navigationAction.request.url {
                 let lowerPath = url.path.lowercased()
-                if navigationAction.shouldPerformDownload || lowerPath.hasSuffix(".zip") {
+                let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+                if navigationAction.shouldPerformDownload || (isMainFrame && lowerPath.hasSuffix(".zip")) {
                     triggerInterception(webView: webView, downloadURL: url)
                     decisionHandler(.cancel)
                     return
@@ -530,13 +538,13 @@ struct WebViewContainer: UIViewRepresentable {
             decisionHandler(.allow)
         }
 
-        // Intercept server responses that trigger a file download (Content-Disposition: attachment or binary/zip MIME)
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationResponse: WKNavigationResponse,
             decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
         ) {
-            guard let url = navigationResponse.response.url else {
+            guard navigationResponse.isForMainFrame,
+                  let url = navigationResponse.response.url else {
                 decisionHandler(.allow)
                 return
             }
@@ -568,7 +576,7 @@ struct WebViewContainer: UIViewRepresentable {
             didIntercept = true
 
             let referer = lastPageURL ?? webView.url?.absoluteString
-            let ua = webView.customUserAgent ?? defaultMobileSafariUA
+            let ua = webView.value(forKey: "userAgent") as? String ?? fallbackSafariUA
 
             webView.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
                 guard let self = self else { return }
@@ -611,7 +619,7 @@ final class StreamingZipExtractor: NSObject, URLSessionDataDelegate {
 
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 60
-        config.timeoutIntervalForResource = 60 * 60 * 6 // Up to 6 hours for huge files
+        config.timeoutIntervalForResource = 60 * 60 * 6
 
         let stream = AsyncThrowingStream<Data, Error> { continuation in
             self.continuation = continuation
@@ -633,7 +641,6 @@ final class StreamingZipExtractor: NSObject, URLSessionDataDelegate {
             guard let sigData = try await reader.readExactly(4) else { break }
             let signature = sigData.readUInt32LE(at: 0)
 
-            // Central Directory (0x02014b50), ZIP64 EOCD (0x06064b50), or EOCD (0x06054b50) = all entries done
             if signature == 0x02014b50 || signature == 0x06064b50 || signature == 0x06054b50 {
                 break
             }
@@ -691,7 +698,6 @@ final class StreamingZipExtractor: NSObject, URLSessionDataDelegate {
                 }
             }
 
-            // Sanitize relative path
             let safeRelativePath = rawPath
                 .split(separator: "/")
                 .filter { $0 != ".." && $0 != "." && !$0.isEmpty }
@@ -715,11 +721,10 @@ final class StreamingZipExtractor: NSObject, URLSessionDataDelegate {
             defer { try? fileHandle.close() }
 
             if method == 0 {
-                // Method 0: Stored (uncompressed)
                 var remaining = compressedSize64
                 while remaining > 0 {
                     try Task.checkCancellation()
-                    let chunkSize = Int(min(remaining, 131_072)) // 128 KB chunks
+                    let chunkSize = Int(min(remaining, 131_072))
                     guard let chunk = try await reader.readExactly(chunkSize) else {
                         throw NSError(domain: "StreamZip", code: -5, userInfo: [
                             NSLocalizedDescriptionKey: "Koneksi terputus saat mengunduh \(targetURL.lastPathComponent)."
@@ -730,7 +735,6 @@ final class StreamingZipExtractor: NSObject, URLSessionDataDelegate {
                     onProgress(downloadedBytes, targetURL.lastPathComponent, extractedFileCount)
                 }
             } else if method == 8 {
-                // Method 8: Deflate streaming decompression in RAM
                 try await decompressDeflateStream(
                     reader: reader,
                     into: fileHandle,
@@ -744,7 +748,6 @@ final class StreamingZipExtractor: NSObject, URLSessionDataDelegate {
                 ])
             }
 
-            // Handle Data Descriptor if bit 3 of general purpose flags is set
             if (flags & 0x0008) != 0 {
                 guard let peek = try await reader.readExactly(4) else {
                     throw NSError(domain: "StreamZip", code: -7, userInfo: [
@@ -754,10 +757,8 @@ final class StreamingZipExtractor: NSObject, URLSessionDataDelegate {
                 let hasSignature = peek.readUInt32LE(at: 0) == 0x08074b50
                 let remainingDescriptorBytes: Int
                 if isZip64 {
-                    // CRC32 (4) + Compressed64 (8) + Uncompressed64 (8) = 20 bytes after signature (or 16 if peek was CRC32)
                     remainingDescriptorBytes = hasSignature ? 20 : 16
                 } else {
-                    // CRC32 (4) + Compressed32 (4) + Uncompressed32 (4) = 12 bytes after signature (or 8 if peek was CRC32)
                     remainingDescriptorBytes = hasSignature ? 12 : 8
                 }
                 _ = try await reader.readExactly(remainingDescriptorBytes)
@@ -828,7 +829,7 @@ final class StreamingZipExtractor: NSObject, URLSessionDataDelegate {
         defer { compression_stream_destroy(&stream) }
 
         var inBuffer = Data()
-        var outBuffer = Data(count: 131_072) // 128 KB output buffer
+        var outBuffer = Data(count: 131_072)
         var status = COMPRESSION_STATUS_OK
         var lastUIUpdateBytes: Int64 = 0
 

@@ -5,13 +5,11 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
+    timeout-minutes: 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Ensure XcodeGen is installed
-        run: which xcodegen || brew install xcodegen
 
       - name: Generate Xcode Project
         run: xcodegen generate
